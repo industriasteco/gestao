@@ -5,10 +5,30 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
-from .models import Company,Order,Receivable
+from .models import Company, Order, Receivable, StatementLine
 from .services import authorize
 from .billing import configure_item,item_price,subtotal
 from .workflow import event
+
+
+def order_sale_amount(order, *, freeze=False):
+    amount = Decimal(0)
+    for item in order.items.all():
+        if item.quantity <= 0:
+            continue
+        price = item.unit_price_snapshot
+        if price is None:
+            if not item.billing_unit:
+                configure_item(item)
+            price = item_price(item)
+            if freeze:
+                item.unit_price_snapshot = price
+                item.full_clean()
+                item.save(update_fields=['unit_price_snapshot', 'billing_unit', 'billing_factor'])
+        amount += subtotal(item, price)
+    if amount <= 0:
+        raise ValidationError('Pedido sem valor positivo confirmado.')
+    return amount
 
 
 @transaction.atomic
@@ -31,15 +51,7 @@ def recognize_delivered_sales(user,client,start,end,terms_days,evidence):
         raise ValidationError('Há pedidos já vinculados a outra conta a receber. Confira as referências para evitar cobrança duplicada.')
     total=Decimal(0)
     for order in orders:
-        amount=Decimal(0)
-        for item in order.items.all():
-            if item.quantity<=0:continue
-            if not item.billing_unit and item.unit_price_snapshot is None:configure_item(item)
-            if item.unit_price_snapshot is None:
-                item.unit_price_snapshot=item_price(item)
-                item.full_clean();item.save(update_fields=['unit_price_snapshot','billing_unit','billing_factor'])
-            amount+=subtotal(item,item.unit_price_snapshot)
-        if amount<=0:raise ValidationError('Pedido sem valor positivo confirmado.')
+        amount=order_sale_amount(order, freeze=True)
         before={'status':order.status,'delivered_at':str(order.delivered_at)}
         if order.status in ('PRE_LANCADO','CONFERIDO','EMITIDO'):order.status='ENTREGUE'
         if not order.delivered_at:order.delivered_at=timezone.now()
@@ -52,6 +64,131 @@ def recognize_delivered_sales(user,client,start,end,terms_days,evidence):
     row.full_clean();row.save()
     event(user,client,'REGISTRAR_VENDAS_E_RECEBIVEL',after={'receivable':str(row.pk),'orders':ids,'amount':str(total),'terms_days':terms_days,'due_on':None},reason=evidence)
     return row
+
+
+def receivable_orders(account):
+    return Order.objects.filter(
+        company_id=account.company_id, client_id=account.client_id,
+        date__lte=timezone.localdate(), synthetic=False,
+    ).exclude(status='CANCELADO')
+
+
+@transaction.atomic
+def link_receivable_orders(user, account, order_ids, evidence):
+    authorize(user, account.company, 'core.change_receivable')
+    authorize(user, account.company, 'core.confirm_delivery')
+    company = Company.objects.select_for_update().get(pk=account.company_id)
+    account = Receivable.objects.select_for_update().select_related('client').get(pk=account.pk, company=company)
+    if account.voided or not company.active or not company.operational_enabled or not account.client.active:
+        raise ValidationError('A conta, empresa e cliente precisam estar ativos para conciliar.')
+    evidence = evidence.strip()
+    selected = set(map(str, order_ids))
+    if not selected or len(evidence) < 5:
+        raise ValidationError('Selecione os pedidos e informe a evidência das entregas.')
+
+    previous = set(account.source_orders)
+    added = selected - previous
+    if not added:
+        return account
+
+    all_ids = previous | added
+    orders = list(receivable_orders(account).select_for_update().filter(pk__in=all_ids)
+                  .order_by('date', 'pk').prefetch_related('items__product__company'))
+    if {str(order.pk) for order in orders} != all_ids:
+        raise ValidationError('Há pedidos inválidos para esta conta. Confira o cliente, a empresa e as datas.')
+    overlap = Q(pk__in=[])
+    for pk in added:
+        overlap |= Q(source_orders__contains=[pk])
+    if Receivable.objects.filter(company=company, voided=False).exclude(pk=account.pk).filter(overlap).exists():
+        raise ValidationError('Um dos pedidos selecionados já pertence a outra conta a receber.')
+
+    amounts = {str(order.pk): order_sale_amount(order, freeze=str(order.pk) in added) for order in orders}
+    total = sum(amounts.values(), Decimal(0))
+    if total > account.amount:
+        raise ValidationError('O total dos pedidos excede o valor original da conta. Revise a seleção e os preços.')
+
+    for order in orders:
+        pk = str(order.pk)
+        if pk not in added:
+            continue
+        before = {'status': order.status, 'delivered_at': str(order.delivered_at)}
+        if order.status in ('PRE_LANCADO', 'CONFERIDO', 'EMITIDO'):
+            order.status = 'ENTREGUE'
+        order.delivered_at = order.delivered_at or timezone.now()
+        order.delivery_evidence = order.delivery_evidence or evidence
+        order.save(update_fields=['status', 'delivered_at', 'delivery_evidence'])
+        event(user, order, 'VINCULAR_VENDA_ENTREGUE', before, {
+            'status': order.status, 'receivable': str(account.pk), 'amount': str(amounts[pk]),
+        }, evidence)
+
+    account.source_orders = [str(order.pk) for order in orders]
+    account.save(update_fields=['source_orders'])
+    event(user, account, 'CONCILIAR_PEDIDOS_RECEBIVEL', {'orders': sorted(previous)}, {
+        'orders': account.source_orders, 'total_linked': str(total), 'unlinked_amount': str(account.amount - total),
+    }, evidence)
+    return account
+
+
+@transaction.atomic
+def remove_receivable_orders(user, account, order_ids, reason):
+    from .statements import create_statement, statement_action
+    from .workflow import cancel
+
+    for permission in ('change_receivable', 'check_production', 'cancel_issued'):
+        authorize(user, account.company, f'core.{permission}')
+    company = Company.objects.select_for_update().get(pk=account.company_id)
+    account = Receivable.objects.select_for_update().select_related('client').get(pk=account.pk, company=company)
+    reason = reason.strip()
+    selected = set(map(str, order_ids))
+    if not selected or len(reason) < 5:
+        raise ValidationError('Selecione os pedidos e informe o motivo da correção.')
+    if account.voided or account.external_invoice_number or account.external_invoice_date or account.payments.exists():
+        raise ValidationError('A conta exige revisão fiscal ou dos recebimentos antes desta correção.')
+    if not selected.issubset(account.source_orders):
+        raise ValidationError('A seleção inclui pedidos que não pertencem a esta conta.')
+
+    orders = list(receivable_orders(account).select_for_update().filter(pk__in=selected)
+                  .order_by('date', 'pk').prefetch_related('items__product__company'))
+    if {str(order.pk) for order in orders} != selected:
+        raise ValidationError('Confira os pedidos vinculados antes de corrigir a conta.')
+    if any(item.quantity > 0 and item.unit_price_snapshot is None for order in orders for item in order.items.all()):
+        raise ValidationError('A correção exige os valores históricos gravados nos pedidos.')
+    removed_value = sum((order_sale_amount(order) for order in orders), Decimal(0))
+    new_amount = account.amount - removed_value
+    remaining = [pk for pk in account.source_orders if pk not in selected]
+    if new_amount < 0 or (new_amount == 0 and remaining):
+        raise ValidationError('Os valores dos pedidos e da conta precisam ser conciliados antes da correção.')
+
+    statements = {line.statement_id: line.statement for line in StatementLine.objects.filter(order__in=orders, active=True)
+                  .select_related('statement').order_by('statement_id')}
+    statement_orders = {}
+    for statement in statements.values():
+        statement_orders[statement.pk] = set(StatementLine.objects.filter(statement=statement, active=True)
+                                             .exclude(order_id__in=selected).values_list('order_id', flat=True))
+        statement_action(user, statement, 'cancel', reason)
+
+    before = {'orders': account.source_orders, 'amount': str(account.amount)}
+    account.source_orders = remaining
+    if new_amount:
+        account.amount = new_amount
+    else:
+        account.voided = True
+    account.save(update_fields=['source_orders', 'amount', 'voided'])
+    for order in orders:
+        cancel(user, order.pk, reason)
+
+    replacements = []
+    for statement in statements.values():
+        if statement_orders[statement.pk]:
+            replacement = create_statement(user, company, account.client, statement.start, statement.end,
+                                           statement.purchase_order, order_ids=statement_orders[statement.pk])
+            replacements.append(str(replacement.pk))
+
+    event(user, account, 'RETIRAR_PEDIDOS_RECEBIVEL', before, {
+        'orders': remaining, 'amount': str(new_amount), 'voided': account.voided,
+        'removed_amount': str(removed_value), 'replacement_statements': replacements,
+    }, reason)
+    return account, replacements
 
 
 @transaction.atomic

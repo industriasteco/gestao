@@ -191,6 +191,15 @@ class DeliveredSalesForm(forms.Form):
     evidence=forms.CharField(label='Confirmação / referência das entregas',min_length=5,max_length=2000)
     confirm=forms.BooleanField(label='Confirmo que os pedidos do período já foram entregues e devem gerar conta a receber.')
 
+class ReceivableOrdersForm(forms.Form):
+    orders = forms.MultipleChoiceField(label='Pedidos', widget=forms.CheckboxSelectMultiple)
+    evidence = forms.CharField(label='Evidência ou motivo', min_length=5, max_length=2000)
+    confirm = forms.BooleanField(label='Confirmo a operação nos pedidos selecionados')
+
+    def __init__(self, *args, orders, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['orders'].choices = [(str(order.pk), str(order.pk)) for order in orders]
+
 class ExternalInvoiceForm(forms.Form):
     number=forms.CharField(label='Número / série da nota no sistema externo',max_length=50)
     issued_on=forms.DateField(label='Data de emissão da nota externa',widget=forms.DateInput(attrs={'type':'date'}))

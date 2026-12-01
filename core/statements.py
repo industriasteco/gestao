@@ -18,7 +18,7 @@ def eligible_orders(company,client,start,end):
 
 
 @transaction.atomic
-def create_statement(user,company,client,start,end,purchase_order=''):
+def create_statement(user,company,client,start,end,purchase_order='',*,order_ids=None):
     authorize(user,company,'core.add_clientstatement')
     Company.objects.select_for_update().get(pk=company.pk)
     purchase_order=purchase_order.strip()
@@ -28,7 +28,12 @@ def create_statement(user,company,client,start,end,purchase_order=''):
     if existing:
         if purchase_order and existing.purchase_order!=purchase_order:raise ValidationError('Já existe fechamento preservado neste período. Para informar outra OC, revise o fechamento antes de gerar novamente.')
         return existing
-    orders=list(eligible_orders(company,client,start,end).select_for_update().prefetch_related('items'))
+    eligible=eligible_orders(company,client,start,end)
+    if order_ids is not None:
+        eligible=eligible.filter(pk__in=order_ids)
+    orders=list(eligible.select_for_update().prefetch_related('items'))
+    if order_ids is not None and {order.pk for order in orders} != set(order_ids):
+        raise ValidationError('Os pedidos restantes do demonstrativo precisam ser conferidos antes da correção.')
     if not orders:raise ValidationError('Nenhuma entrega confirmada e emitida disponível neste período. Pedidos planejados não entram no fechamento.')
     if len({o.synthetic for o in orders})>1:raise ValidationError('Não misture pedidos de teste e reais no mesmo fechamento.')
     if StatementLine.objects.filter(order__in=orders,active=True).exists():raise ValidationError('Há pedidos já incluídos em outro fechamento. Confira os períodos para evitar duplicidade.')

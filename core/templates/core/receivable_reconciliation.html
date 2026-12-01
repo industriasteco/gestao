@@ -1,0 +1,68 @@
+{% extends 'core/base.html' %}
+{% load erp %}
+{% block content %}
+<p><a href="{% url 'payment' account.pk %}">← Voltar à conta a receber</a></p>
+<div class="page-heading">
+  <div><h1>Conciliar pedidos</h1><p class="muted">{{ account.client }} · {{ account.reference }}</p></div>
+</div>
+<div class="kpis">
+  <div class="kpi"><span>Valor original da conta</span><strong>{{ account.amount|brl }}</strong></div>
+  <div class="kpi"><span>Valor dos pedidos vinculados</span><strong>{{ linked_total|brl }}</strong></div>
+  <div class="kpi"><span>Valor a conciliar</span><strong>{{ unlinked_amount|brl }}</strong></div>
+</div>
+{% if can_link and unlinked_amount > 0 %}
+<section class="card">
+  <h2>Vincular pedidos entregues</h2>
+  <form method="get" class="filters">
+    <label>De <input type="date" name="start" value="{{ start|date:'Y-m-d' }}" required></label>
+    <label>Até <input type="date" name="end" value="{{ end|date:'Y-m-d' }}" required></label>
+    <button class="secondary">Consultar pedidos</button>
+  </form>
+  <form method="post">
+    {% csrf_token %}
+    {{ link_form.errors }}
+    <table>
+      <tr><th>Vincular</th><th>Data</th><th>Pedido</th><th>Situação</th><th>Valor</th></tr>
+      {% for order in candidates %}
+      <tr>
+        <td>{% if order.sale_amount is not None %}<input type="checkbox" name="orders" value="{{ order.pk }}" aria-label="Vincular pedido de {{ order.date|date:'d/m/Y' }}">{% endif %}</td>
+        <td>{{ order.date|date:'d/m/Y' }}</td><td><a href="{% url 'order' order.pk %}">{{ order.slot }}</a></td>
+        <td>{{ order.get_status_display }}</td><td>{% if order.sale_amount is not None %}{{ order.sale_amount|brl }}{% else %}Preço pendente{% endif %}</td>
+      </tr>
+      {% empty %}<tr><td colspan="5">Nenhum pedido disponível neste período.</td></tr>{% endfor %}
+    </table>
+    {% if candidates %}
+    <div class="form-grid">
+      <label>Evidência das entregas {{ link_form.evidence }}</label>
+      <label>{{ link_form.confirm }} Confirmo que as entregas selecionadas pertencem a esta conta.</label>
+      <button name="action" value="link">Vincular à conta existente</button>
+    </div>
+    {% endif %}
+  </form>
+</section>
+{% endif %}
+<section class="card">
+  <h2>Pedidos desta conta</h2>
+  <form method="post">
+    {% csrf_token %}
+    {{ remove_form.errors }}
+    <table>
+      <tr>{% if can_remove %}<th>Retirar</th>{% endif %}<th>Data</th><th>Pedido</th><th>Valor</th></tr>
+      {% for order in linked %}
+      <tr>
+        {% if can_remove %}<td><input type="checkbox" name="orders" value="{{ order.pk }}" aria-label="Retirar pedido de {{ order.date|date:'d/m/Y' }}"></td>{% endif %}
+        <td>{{ order.date|date:'d/m/Y' }}</td><td><a href="{% url 'order' order.pk %}">{{ order.slot }}</a></td>
+        <td>{% if order.sale_amount is not None %}{{ order.sale_amount|brl }}{% else %}Preço pendente{% endif %}</td>
+      </tr>
+      {% empty %}<tr><td colspan="4">Nenhum pedido vinculado.</td></tr>{% endfor %}
+    </table>
+    {% if can_remove and linked %}
+    <div class="form-grid">
+      <label>Motivo da correção {{ remove_form.evidence }}</label>
+      <label>{{ remove_form.confirm }} Confirmo o cancelamento dos pedidos selecionados e o desconto do valor na conta.</label>
+      <button name="action" value="remove">Retirar pedidos do faturamento</button>
+    </div>
+    {% endif %}
+  </form>
+</section>
+{% endblock %}

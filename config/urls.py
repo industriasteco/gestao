@@ -56,6 +56,7 @@ urlpatterns=[
     path('precos/<uuid:pk>/',mg.price_edit,name='price_edit'),
     path('financeiro/',mg.finance,name='finance'),
     path('financeiro/<uuid:pk>/receber/',mg.payment,name='payment'),
+    path('financeiro/<uuid:pk>/conciliar-pedidos/',mg.receivable_reconciliation,name='receivable_reconciliation'),
     path('estoque/',mg.stock,name='stock'),
     path('rotinas/',mg.routines,name='routines'),
     path('rotinas/importar/',mg.routines_import,name='routines_import'),

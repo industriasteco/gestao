@@ -10,9 +10,11 @@ from django.db.models import Sum, Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.http import HttpResponse
 from django.utils import timezone
+from django.views.decorators.http import require_http_methods
 from .models import *
 from .forms import (ClientForm, ProductForm, InlinePriceForm, PriceAmountForm, ClientRoutineForm, ReceivableForm, PaymentForm,
-                    StockItemForm, StockMovementForm, WorkbookForm, RecurrenceForm,DeliveredSalesForm,ExternalInvoiceForm)
+                    StockItemForm, StockMovementForm, WorkbookForm, RecurrenceForm,DeliveredSalesForm,ExternalInvoiceForm,
+                    ReceivableOrdersForm)
 from .services import companies, authorize, prices_on
 from .management_services import balances, receive, move_stock, set_current_price
 from .workflow import event
@@ -241,6 +243,73 @@ def payment(request,pk):
             except ValidationError as exc:form.add_error(None,exc)
     row.balance=row.amount-(row.payments.aggregate(total=Sum('amount'))['total'] or Decimal(0))
     return render(request,'core/payment.html',dict(row=row,form=form,invoice_form=invoice_form,payments=row.payments.order_by('-date')))
+
+
+@login_required
+@require_http_methods(['GET', 'POST'])
+def receivable_reconciliation(request, pk):
+    from .sales import link_receivable_orders, order_sale_amount, receivable_orders, remove_receivable_orders
+
+    if not request.user.has_perms(('core.view_receivable', 'core.change_receivable')):
+        raise PermissionDenied
+    account = get_object_or_404(Receivable, pk=pk, company__in=companies(request.user), voided=False)
+    can_link = request.user.has_perm('core.confirm_delivery')
+    can_remove = request.user.has_perms(('core.check_production', 'core.cancel_issued'))
+    if not (can_link or can_remove):
+        raise PermissionDenied
+    can_remove = can_remove and not (account.external_invoice_number or account.external_invoice_date or account.payments.exists())
+    try:
+        start, end = range_dates(request)
+    except ValidationError as exc:
+        messages.error(request, exc.message)
+        return redirect('receivable_reconciliation', pk=pk)
+
+    linked_ids = account.source_orders
+    elsewhere = Receivable.objects.filter(company=account.company, voided=False).exclude(pk=pk)
+    used_ids = {order_id for ids in elsewhere.values_list('source_orders', flat=True) for order_id in ids}
+    orders = receivable_orders(account).order_by('date', 'pk').prefetch_related('items__product__company')
+    linked = list(orders.filter(pk__in=linked_ids))
+    candidates = list(orders.filter(date__range=(start, end)).exclude(pk__in=used_ids | set(linked_ids))) if can_link else []
+    for order in linked + candidates:
+        try:
+            order.sale_amount = order_sale_amount(order)
+        except ValidationError:
+            order.sale_amount = None
+    linked_total = sum((order.sale_amount or Decimal(0) for order in linked), Decimal(0))
+    shown_candidates = [order for order in candidates if order.sale_amount is not None]
+    action = request.POST.get('action')
+    link_form = ReceivableOrdersForm(request.POST if action == 'link' else None, orders=shown_candidates + linked)
+    remove_form = ReceivableOrdersForm(request.POST if action == 'remove' else None, orders=linked)
+    if request.method == 'POST':
+        if action == 'link' and can_link and link_form.is_valid():
+            values = link_form.cleaned_data
+            try:
+                link_receivable_orders(request.user, account, values['orders'], values['evidence'])
+            except ValidationError as exc:
+                link_form.add_error(None, exc)
+            else:
+                messages.success(request, 'Pedidos vinculados e vendas registradas na conta existente.')
+                return redirect(request.get_full_path())
+        elif action == 'remove' and can_remove and remove_form.is_valid():
+            values = remove_form.cleaned_data
+            try:
+                account, replacements = remove_receivable_orders(request.user, account, values['orders'], values['evidence'])
+            except ValidationError as exc:
+                remove_form.add_error(None, exc)
+            else:
+                messages.success(request, 'Pedidos retirados e conta corrigida. O histórico foi preservado.')
+                if len(replacements) == 1:
+                    return redirect('statement_detail', pk=replacements[0])
+                if account.voided:
+                    return redirect('finance')
+                return redirect('payment', pk=pk)
+        elif action not in ('link', 'remove') or (action == 'link' and not can_link) or (action == 'remove' and not can_remove):
+            raise PermissionDenied
+    return render(request, 'core/receivable_reconciliation.html', {
+        'account': account, 'start': start, 'end': end, 'linked': linked, 'candidates': candidates,
+        'linked_total': linked_total, 'unlinked_amount': account.amount - linked_total,
+        'can_link': can_link, 'can_remove': can_remove, 'link_form': link_form, 'remove_form': remove_form,
+    })
 
 
 @login_required

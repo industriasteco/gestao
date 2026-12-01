@@ -8,7 +8,7 @@ from django.urls import reverse
 from django.utils import timezone
 from .models import Company,Client,Product,Price,Order,OrderItem,Receivable,Payment,Document,Membership
 from .billing import configure_item
-from .sales import recognize_delivered_sales,record_external_invoice
+from .sales import link_receivable_orders, recognize_delivered_sales, record_external_invoice, remove_receivable_orders
 from .management_services import balances,receive
 from .statements import create_statement
 from . import workflow
@@ -38,7 +38,7 @@ class SalesTests(TestCase):
         order.refresh_from_db();self.assertEqual(order.status,'ENTREGUE');self.assertIsNotNone(order.delivered_at)
         self.assertIsNone(order.issued_at);self.assertEqual(order.issued_snapshot,{})
         self.assertFalse(Document.objects.exists());self.assertFalse(Payment.objects.exists())
-        response=self.client.get('/')
+        response=self.client.get('/', {'start': self.day, 'end': self.day})
         self.assertEqual(response.context['revenue'],account.amount)
         self.assertEqual(response.context['open_total'],account.amount)
         self.assertEqual(response.context['awaiting_invoice_total'],account.amount)
@@ -109,3 +109,68 @@ class SalesTests(TestCase):
         self.order();account=self.recognize()
         for url in ['/financeiro/',reverse('client_detail',args=[self.customer.pk]),reverse('payment',args=[account.pk])]:
             response=self.client.get(url);self.assertEqual(response.status_code,200);self.assertContains(response,'30 dias após emissão')
+
+    def test_existing_account_links_selected_orders_without_new_debt(self):
+        first, second = self.order(), self.order()
+        account = Receivable.objects.create(company=self.co, client=self.customer, reference='Ajuste aprovado',
+                                            issued_on=self.day, amount=Decimal('485.56'), terms_days=30)
+        url = reverse('receivable_reconciliation', args=[account.pk]) + f'?start={self.day}&end={self.day}'
+        self.assertContains(self.client.get(url), str(first.pk))
+        payload = {'action': 'link', 'orders': [first.pk], 'evidence': 'Entrega de teste confirmada', 'confirm': 'on'}
+        self.assertRedirects(self.client.post(url, payload), url)
+        self.assertRedirects(self.client.post(url, payload), url)
+        account.refresh_from_db()
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual(account.source_orders, [str(first.pk)])
+        self.assertEqual(first.status, 'ENTREGUE')
+        self.assertEqual(second.status, 'PRE_LANCADO')
+        self.assertEqual(Receivable.objects.count(), 1)
+        self.assertEqual(self.client.get('/', {'start': self.day, 'end': self.day}).context['revenue'], Decimal('242.78'))
+        self.assertEqual(self.client.get('/').context['open_total'], Decimal('485.56'))
+        self.assertFalse(Document.objects.exists())
+
+    def test_link_rejects_over_balance_and_link_from_another_account(self):
+        first, second = self.order(), self.order()
+        account = Receivable.objects.create(company=self.co, client=self.customer, reference='Conta para um pedido',
+                                            issued_on=self.day, amount=Decimal('242.78'))
+        with self.assertRaises(ValidationError):
+            link_receivable_orders(self.user, account, [first.pk, second.pk], 'Entrega de teste confirmada')
+        account.refresh_from_db()
+        self.assertEqual(account.source_orders, [])
+        self.assertFalse(OrderItem.objects.exclude(unit_price_snapshot=None).exists())
+        link_receivable_orders(self.user, account, [first.pk], 'Entrega de teste confirmada')
+        another = Receivable.objects.create(company=self.co, client=self.customer, reference='Outra conta',
+                                            issued_on=self.day, amount=Decimal('242.78'))
+        with self.assertRaisesMessage(ValidationError, 'já pertence a outra conta'):
+            link_receivable_orders(self.user, another, [first.pk], 'Entrega de teste confirmada')
+
+    def test_removing_order_corrects_existing_account_and_revises_statement(self):
+        first, second = self.order(), self.order()
+        account = self.recognize()
+        statement = create_statement(self.user, self.co, self.customer, self.day, self.day)
+        url = reverse('receivable_reconciliation', args=[account.pk])
+        response = self.client.post(url, {'action': 'remove', 'orders': [first.pk], 'confirm': 'on',
+                                          'evidence': 'Retirar entrega indevida do fechamento de teste'})
+        replacement = type(statement).objects.exclude(pk=statement.pk).get()
+        self.assertRedirects(response, reverse('statement_detail', args=[replacement.pk]))
+        account.refresh_from_db()
+        first.refresh_from_db()
+        statement.refresh_from_db()
+        self.assertEqual(first.status, 'CANCELADO')
+        self.assertEqual(statement.status, 'CANCELADO')
+        self.assertTrue(statement.document.superseded)
+        self.assertEqual(replacement.total, Decimal('242.78'))
+        self.assertEqual(account.source_orders, [str(second.pk)])
+        self.assertEqual(account.amount, replacement.total)
+        self.assertEqual(Receivable.objects.count(), 1)
+        self.assertEqual(self.client.get('/', {'start': self.day, 'end': self.day}).context['revenue'], replacement.total)
+
+    def test_correction_preserves_invoiced_or_paid_accounts(self):
+        order = self.order()
+        account = self.recognize()
+        record_external_invoice(self.user, account, 'NF-ART-003', timezone.localdate())
+        with self.assertRaisesMessage(ValidationError, 'revisão fiscal ou dos recebimentos'):
+            remove_receivable_orders(self.user, account, [order.pk], 'Motivo de teste para correção')
+        order.refresh_from_db()
+        self.assertEqual(order.status, 'ENTREGUE')
