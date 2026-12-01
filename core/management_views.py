@@ -14,7 +14,7 @@ from django.views.decorators.http import require_http_methods
 from .models import *
 from .forms import (ClientForm, ProductForm, InlinePriceForm, PriceAmountForm, ClientRoutineForm, ReceivableForm, PaymentForm,
                     StockItemForm, StockMovementForm, WorkbookForm, RecurrenceForm,DeliveredSalesForm,ExternalInvoiceForm,
-                    ReceivableOrdersForm)
+                    ReceivableOrdersForm, SalesRevisionForm)
 from .services import companies, authorize, prices_on
 from .management_services import balances, receive, move_stock, set_current_price
 from .workflow import event
@@ -41,6 +41,8 @@ def range_dates(request):
 
 @login_required
 def dashboard(request):
+    from .sales import balances_for_period_orders
+
     if not request.user.has_perm('core.view_receivable'):raise PermissionDenied
     scope=companies(request.user)
     try:start,end=range_dates(request)
@@ -53,12 +55,14 @@ def dashboard(request):
     sold=orders.filter(synthetic=False,status__in=['EMITIDO','ENTREGUE','LIBERADO_FECHAMENTO','FECHADO'])
     items=OrderItem.objects.filter(order__in=sold)
     revenue=Decimal(0); by_company=defaultdict(Decimal); by_client=defaultdict(Decimal)
+    by_order = defaultdict(Decimal)
     unpriced=items.filter(unit_price_snapshot__isnull=True).count()
     for item in items.select_related('order__company','order__client'):
         if item.unit_price_snapshot is None:continue
         from .billing import subtotal
         value=subtotal(item,item.unit_price_snapshot)
         revenue+=value;by_company[item.order.company.name]+=value;by_client[(item.order.client_id,item.order.client.name)]+=value
+        by_order[str(item.order_id)] += value
     top_products=list(items.values('product__name','unit').annotate(quantity=Sum('quantity')).order_by('-quantity')[:8])
     for row in top_products:
         maximum=max((x['quantity'] for x in top_products if x['unit']==row['unit']),default=1)
@@ -66,6 +70,11 @@ def dashboard(request):
     scope_ids=set(scope.values_list('pk',flat=True))
     pending_invoices=Receivable.objects.filter(company__in=scope,voided=False,external_invoice_date__isnull=True).exclude(source_orders=[])
     accounts=[r for r in balances(request.user) if r.company_id in scope_ids]
+    period_balances = balances_for_period_orders(accounts, by_order)
+    period_open = sum((amount for amount, _ in period_balances.values()), Decimal(0))
+    period_unallocated = sum((difference for _, difference in period_balances.values()), Decimal(0))
+    reconciliation = [(client_id, name, sales, *period_balances[client_id])
+                      for (client_id, name), sales in sorted(by_client.items(), key=lambda row: row[0][1].casefold())]
     overdue=sorted([r for r in accounts if r.balance>0 and r.days_late], key=lambda r:(-r.days_late,-r.balance))
     debtors={r.client_id for r in overdue}
     stock=StockItem.objects.filter(company__in=scope).annotate(balance=Sum('movements__quantity'))
@@ -80,6 +89,7 @@ def dashboard(request):
     context=dict(start=start,end=end,all_companies=companies(request.user),selected_company=request.GET.get('company',''),
         payable_total=payable_total,payable_late=payable_late,obligations=obligations[:8],
         revenue=revenue,by_company=sorted(by_company.items()),top_clients=sorted(by_client.items(),key=lambda x:-x[1])[:8],
+        period_open=period_open, period_open_max=period_open + period_unallocated, reconciliation=reconciliation,
         awaiting_invoice_total=pending_invoices.aggregate(value=Sum('amount'))['value'] or Decimal(0),awaiting_invoice_count=pending_invoices.count(),
         top_products=top_products,overdue=overdue[:10],overdue_total=sum((r.balance for r in overdue),Decimal(0)),
         overdue_clients=len(debtors),open_total=sum((r.balance for r in accounts if r.balance>0),Decimal(0)),
@@ -327,6 +337,31 @@ def client_sales(request,pk):
         except ValidationError as exc:messages.error(request,'; '.join(exc.messages))
     else:messages.error(request,'Confira o período, prazo e confirmação das entregas.')
     return redirect('client_detail',pk=pk)
+
+
+@login_required
+@require_http_methods(['GET', 'POST'])
+def client_sales_revision(request, pk):
+    from .sales_revision import revise_sales
+
+    admin_only(request.user)
+    client = get_object_or_404(Client.objects.select_related('company'), pk=pk, company__in=companies(request.user))
+    form = SalesRevisionForm(request.POST if request.method == 'POST' else None)
+    result = None
+    if form.is_bound and form.is_valid():
+        apply = request.POST.get('action') == 'apply'
+        if apply and request.POST.get('confirm') != 'on':
+            form.add_error(None, 'Confirme a revisão após conferir as contas e o valor do fechamento.')
+        else:
+            try:
+                result = revise_sales(request.user, client, form.cleaned_data['revision'], form.cleaned_data['evidence'], apply=apply)
+            except ValidationError as exc:
+                form.add_error(None, exc)
+            else:
+                if apply:
+                    messages.success(request, 'Fechamento revisado e conciliado com as contas existentes.')
+                    return redirect('statement_detail', pk=result['statement'].pk)
+    return render(request, 'core/sales_revision.html', {'client': client, 'form': form, 'result': result})
 
 
 @login_required

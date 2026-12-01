@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import time,timedelta
 from decimal import Decimal
@@ -8,7 +9,7 @@ from django.urls import reverse
 from django.utils import timezone
 from .models import Company,Client,Product,Price,Order,OrderItem,Receivable,Payment,Document,Membership
 from .billing import configure_item
-from .sales import link_receivable_orders, recognize_delivered_sales, record_external_invoice, remove_receivable_orders
+from .sales import balances_for_period_orders, link_receivable_orders, recognize_delivered_sales, record_external_invoice, remove_receivable_orders
 from .management_services import balances,receive
 from .statements import create_statement
 from . import workflow
@@ -174,3 +175,45 @@ class SalesTests(TestCase):
             remove_receivable_orders(self.user, account, [order.pk], 'Motivo de teste para correção')
         order.refresh_from_db()
         self.assertEqual(order.status, 'ENTREGUE')
+
+    def test_revising_historical_sales_reuses_accounts_and_preserves_total_due(self):
+        first, second = self.order(), self.order()
+        accounts = [Receivable.objects.create(company=self.co, client=self.customer, reference=f'Teste {index}',
+                                             issued_on=self.day, amount=Decimal('242.78'), terms_days=30)
+                    for index in (1, 2)]
+        for order, account in zip((first, second), accounts):
+            link_receivable_orders(self.user, account, [order.pk], 'Entrega de teste confirmada')
+        previous = create_statement(self.user, self.co, self.customer, self.day, self.day)
+        data = {'start': str(self.day), 'end': str(self.day), 'total': '485.56', 'orders': [], 'accounts': []}
+        for order, account, price in zip((first, second), accounts, ('8.00', '8.6003')):
+            data['orders'].append({'id': str(order.pk), 'date': str(self.day), 'items': [
+                {'product': str(self.product.pk), 'quantity': '450', 'unit': 'KG', 'price': price, 'factor': '.065'},
+            ]})
+            data['accounts'].append({'id': str(account.pk), 'current_amount': '242.78', 'orders': [str(order.pk)]})
+        url = reverse('client_sales_revision', args=[self.customer.pk])
+        form = {'action': 'preview', 'revision': json.dumps(data), 'evidence': 'Fechamento aprovado no teste'}
+        self.assertContains(self.client.post(url, form), 'Aplicar revisão')
+        self.assertEqual(first.items.get().unit_price_snapshot, Decimal('8.30'))
+        self.assertEqual(self.client.post(url, {**form, 'action': 'apply', 'confirm': 'on'}).status_code, 302)
+        self.assertEqual(first.items.get().unit_price_snapshot, Decimal('8.00'))
+        self.assertEqual(second.items.get().unit_price_snapshot, Decimal('8.6003'))
+        previous.refresh_from_db()
+        self.assertEqual(previous.status, 'CANCELADO')
+        self.assertEqual(type(previous).objects.exclude(pk=previous.pk).get().total, Decimal('485.56'))
+        first_account, second_account = [Receivable.objects.get(pk=row.pk) for row in accounts]
+        self.assertEqual([first_account.amount, second_account.amount], [Decimal('234.00'), Decimal('251.56')])
+        self.assertEqual(Receivable.objects.count(), 2)
+        self.assertEqual([first_account.terms_days, second_account.terms_days], [30, 30])
+
+    def test_period_balance_for_cross_period_account_and_partial_payment(self):
+        first, second = self.order(), self.order()
+        account = self.recognize()
+        values = {str(first.pk): Decimal('242.78')}
+        totals = balances_for_period_orders(balances(self.user), values)
+        self.assertEqual(totals[self.customer.pk], [Decimal('242.78'), Decimal(0)])
+        receive(self.user, account, Decimal('42.78'), timezone.localdate(), 'PAGAMENTO-ARTIFICIAL')
+        totals = balances_for_period_orders(balances(self.user), values)
+        self.assertEqual(totals[self.customer.pk], [Decimal('200.00'), Decimal('42.78')])
+        values[str(second.pk)] = Decimal('242.78')
+        totals = balances_for_period_orders(balances(self.user), values)
+        self.assertEqual(totals[self.customer.pk], [Decimal('442.78'), Decimal(0)])

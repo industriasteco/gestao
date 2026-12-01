@@ -50,6 +50,7 @@ urlpatterns=[
     path('painel/',mg.dashboard,name='dashboard'),
     path('clientes/<uuid:pk>/',mg.client_detail,name='client_detail'),
     path('clientes/<uuid:pk>/vendas/confirmar/',mg.client_sales,name='client_sales'),
+    path('clientes/<uuid:pk>/vendas/revisar/',mg.client_sales_revision,name='client_sales_revision'),
     path('clientes/<uuid:pk>/relatorios/gerar/',cr.generate,name='client_report_generate'),
     path('clientes/<uuid:pk>/relatorios/<uuid:document_id>/pdf/',cr.document,name='client_report_document'),
     path('produtos/<uuid:pk>/',mg.product_detail,name='product_detail'),

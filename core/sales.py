@@ -1,4 +1,5 @@
 """Vendas entregues, recebíveis e registro da nota emitida no sistema externo."""
+from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal
 from django.core.exceptions import ValidationError
@@ -9,6 +10,22 @@ from .models import Company, Order, Receivable, StatementLine
 from .services import authorize
 from .billing import configure_item,item_price,subtotal
 from .workflow import event
+
+
+def balances_for_period_orders(accounts, order_values):
+    """Returns the known balance and any unallocated part of cross-period payments."""
+    by_client = defaultdict(lambda: [Decimal(0), Decimal(0)])
+    used = set()
+    for account in sorted(accounts, key=lambda row: (row.issued_on, row.pk)):
+        ids = set(account.source_orders).intersection(order_values).difference(used)
+        used.update(ids)
+        amount = min(account.amount, sum((order_values[pk] for pk in ids), Decimal(0)))
+        paid = account.amount - account.balance
+        minimum = max(Decimal(0), amount - paid)
+        maximum = min(amount, account.balance)
+        by_client[account.client_id][0] += minimum
+        by_client[account.client_id][1] += maximum - minimum
+    return by_client
 
 
 def order_sale_amount(order, *, freeze=False):

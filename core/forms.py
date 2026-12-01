@@ -200,6 +200,15 @@ class ReceivableOrdersForm(forms.Form):
         super().__init__(*args, **kwargs)
         self.fields['orders'].choices = [(str(order.pk), str(order.pk)) for order in orders]
 
+class SalesRevisionForm(forms.Form):
+    revision = forms.JSONField(label='Dados da revisão (JSON)', widget=forms.Textarea(attrs={'rows': 9}))
+    evidence = forms.CharField(label='Referência do fechamento aprovado', min_length=5, max_length=2000)
+
+    def clean_revision(self):
+        if len(self.data.get('revision', '')) > 300_000:
+            raise forms.ValidationError('O arquivo deve conter apenas o período e o cliente selecionados.')
+        return self.cleaned_data['revision']
+
 class ExternalInvoiceForm(forms.Form):
     number=forms.CharField(label='Número / série da nota no sistema externo',max_length=50)
     issued_on=forms.DateField(label='Data de emissão da nota externa',widget=forms.DateInput(attrs={'type':'date'}))
