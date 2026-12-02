@@ -217,3 +217,38 @@ class SalesTests(TestCase):
         values[str(second.pk)] = Decimal('242.78')
         totals = balances_for_period_orders(balances(self.user), values)
         self.assertEqual(totals[self.customer.pk], [Decimal('442.78'), Decimal(0)])
+
+    def test_repricing_keeps_orders_and_updates_the_existing_receivable(self):
+        order = self.order()
+        account = self.recognize()
+        old_statement = create_statement(self.user, self.co, self.customer, self.day, self.day)
+        item = {'product': str(self.product.pk), 'quantity': '450', 'unit': 'KG', 'price': '9.00', 'factor': '.065'}
+        revision = {'start': str(self.day), 'end': str(self.day), 'total': '263.25', 'previous_total': '242.78',
+                    'orders': [{'id': str(order.pk), 'date': str(self.day), 'items': [item]}],
+                    'accounts': [{'id': str(account.pk), 'current_amount': '242.78', 'orders': [str(order.pk)]}]}
+        url = reverse('client_sales_revision', args=[self.customer.pk])
+
+        def submit(action):
+            return self.client.post(url, {'action': action, 'revision': json.dumps(revision), 'confirm': 'on',
+                                          'evidence': 'Correção do preço aprovada no teste'})
+
+        item['quantity'] = '451'
+        self.assertContains(submit('apply'), 'preserve os produtos, as quantidades e as unidades')
+        item['quantity'] = '450'
+        self.assertContains(submit('preview'), 'R$ 263,25')
+        account.refresh_from_db()
+        self.assertEqual(account.amount, Decimal('242.78'))
+        self.assertEqual(submit('apply').status_code, 302)
+        account.refresh_from_db()
+        old_statement.refresh_from_db()
+        self.assertEqual(Receivable.objects.count(), 1)
+        self.assertEqual(account.amount, Decimal('263.25'))
+        self.assertEqual(account.terms_days, 30)
+        self.assertEqual(account.source_orders, [str(order.pk)])
+        self.assertEqual(order.items.get().quantity, Decimal('450'))
+        self.assertEqual(order.items.get().unit_price_snapshot, Decimal('9.00'))
+        self.assertEqual(old_statement.status, 'CANCELADO')
+        self.assertEqual(type(old_statement).objects.exclude(pk=old_statement.pk).get().total, account.amount)
+        dashboard = self.client.get('/', {'start': self.day, 'end': self.day})
+        self.assertEqual(dashboard.context['period_open'], account.amount)
+        self.assertEqual(dashboard.context['revenue'], account.amount)

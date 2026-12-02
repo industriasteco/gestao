@@ -22,6 +22,7 @@ def parse_revision(data):
         start = date.fromisoformat(data['start'])
         end = date.fromisoformat(data['end'])
         total = Decimal(data['total'])
+        previous_total = Decimal(data['previous_total']) if 'previous_total' in data else total
         order_rows = {
             UUID(row['id']): (date.fromisoformat(row['date']), [
                 (UUID(line['product']), Decimal(line['quantity']), line['unit'], Decimal(line['factor']), Decimal(line['price']))
@@ -35,18 +36,20 @@ def parse_revision(data):
     except (KeyError, TypeError, ValueError, AttributeError, InvalidOperation) as exc:
         raise ValidationError('Confira as datas, os pedidos, os preços e as contas no arquivo da revisão.') from exc
     if (not timedelta(0) <= end - start <= timedelta(days=30) or end > timezone.localdate()
-            or not total.is_finite() or total <= 0 or not order_rows or not accounts
+            or not total.is_finite() or total <= 0 or not previous_total.is_finite() or previous_total <= 0
+            or not order_rows or not accounts
             or len(accounts) != len(data['accounts']) or len(order_rows) != len(data['orders'])):
         raise ValidationError('Informe um período já realizado, pedidos e contas únicas, e o total aprovado.')
     assigned = [pk for _, ids in accounts.values() for pk in ids]
     if len(assigned) != len(order_rows) or set(assigned) != set(order_rows):
         raise ValidationError('Cada pedido deve pertencer a uma única conta da revisão.')
-    return start, end, total, order_rows, accounts
+    return start, end, total, previous_total, order_rows, accounts
 
 
-def line_values(items):
-    return Counter((item.product_id, item.product_name, item.quantity, item.billed_unit,
-                    item.billing_factor, item.unit_price_snapshot) for item in items)
+def line_values(items, *, include_price=True):
+    values = ((item.product_id, item.product_name, item.quantity, item.unit, item.billed_unit,
+               item.billing_factor, item.unit_price_snapshot) for item in items)
+    return Counter(row if include_price else row[:-1] for row in values)
 
 
 @transaction.atomic
@@ -58,7 +61,8 @@ def revise_sales(user, client, data, evidence, *, apply=False):
     company = Company.objects.select_for_update().get(pk=client.company_id)
     if not client.active or not company.active or not company.operational_enabled:
         raise ValidationError('Empresa e cliente devem estar ativos.')
-    start, end, total, order_rows, account_rows = parse_revision(data)
+    start, end, total, previous_total, order_rows, account_rows = parse_revision(data)
+    repricing = previous_total != total
     order_ids = set(order_rows)
     account_ids = set(account_rows)
     orders = list(Order.objects.select_for_update().filter(company=company, client=client, synthetic=False,
@@ -75,14 +79,16 @@ def revise_sales(user, client, data, evidence, *, apply=False):
 
     accounts = list(Receivable.objects.select_for_update().filter(company=company, client=client, voided=False).order_by('pk'))
     selected = [row for row in accounts if row.pk in account_ids]
-    if {row.pk for row in selected} != account_ids or sum(row.amount for row in selected) != total:
-        raise ValidationError('O total aprovado deve coincidir com o valor das contas existentes selecionadas.')
+    if {row.pk for row in selected} != account_ids or sum(row.amount for row in selected) != previous_total:
+        raise ValidationError('O total anterior deve coincidir com o valor das contas existentes selecionadas.')
     keys = set(map(str, order_ids))
     for row in accounts:
         if row.pk in account_ids:
             if (row.amount != account_rows[row.pk][0] or not account_rows[row.pk][1] or set(row.source_orders) - keys
                     or row.external_invoice_date or row.external_invoice_number or row.payments.exists() or row.due_on):
                 raise ValidationError('Há contas alteradas, com outros pedidos, vencimento confirmado, nota fiscal ou recebimento.')
+            if repricing and set(row.source_orders) != set(map(str, account_rows[row.pk][1])):
+                raise ValidationError('A revisão dos preços deve preservar os pedidos de cada conta a receber.')
         elif keys.intersection(row.source_orders):
             raise ValidationError('Há pedidos vinculados a contas fora da revisão.')
 
@@ -100,6 +106,7 @@ def revise_sales(user, client, data, evidence, *, apply=False):
     products = available_products(company).filter(active=True).in_bulk(product_ids)
     prepared = {}
     order_totals = {}
+    previous_order_totals = {}
     for order in orders:
         items = []
         for product_id, quantity, unit, factor, price in order_rows[order.pk][1]:
@@ -117,12 +124,22 @@ def revise_sales(user, client, data, evidence, *, apply=False):
             items.append(item)
         if not items:
             raise ValidationError('Todos os pedidos precisam ter itens para faturamento.')
+        if repricing:
+            previous_items = list(order.items.all())
+            if line_values(previous_items, include_price=False) != line_values(items, include_price=False):
+                raise ValidationError('Na revisão dos preços, preserve os produtos, as quantidades e as unidades dos pedidos.')
+            if any(item.unit_price_snapshot is None for item in previous_items):
+                raise ValidationError('A revisão dos preços exige os valores anteriores gravados nos pedidos.')
+            previous_order_totals[order.pk] = sum(subtotal(item, item.unit_price_snapshot) for item in previous_items)
         prepared[order.pk] = items
         order_totals[order.pk] = sum(subtotal(item, item.unit_price_snapshot) for item in items)
     if sum(order_totals.values()) != total:
-        raise ValidationError('A soma dos itens precisa coincidir com o total aprovado e já registrado a receber.')
+        raise ValidationError('A soma dos itens precisa coincidir com o total aprovado.')
+    if repricing and any(sum(previous_order_totals[pk] for pk in account_rows[row.pk][1]) != row.amount for row in selected):
+        raise ValidationError('Concilie os valores anteriores dos pedidos e das contas antes de revisar os preços.')
     totals = {row.pk: sum(order_totals[pk] for pk in account_rows[row.pk][1]) for row in selected}
-    result = {'total': total, 'order_count': len(orders), 'accounts': [(row.reference, row.amount, totals[row.pk]) for row in selected]}
+    result = {'total': total, 'previous_total': previous_total, 'order_count': len(orders),
+              'accounts': [(row.reference, row.amount, totals[row.pk]) for row in selected]}
     if not apply:
         return result
 

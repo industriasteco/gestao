@@ -7,6 +7,7 @@
   <p>Importe a revisão aprovada para conferir os itens do período e distribuir os valores entre as contas existentes.</p>
   <details><summary>Campos do arquivo</summary>
     <p><code>start</code>, <code>end</code> e <code>total</code> definem o período e o total aprovado.</p>
+    <p>Para corrigir preços, informe <code>previous_total</code> com o total anterior das contas. Preserve os itens, as quantidades e os vínculos de cada pedido.</p>
     <p><code>orders</code> inclui <code>id</code>, <code>date</code> e <code>items</code>. Cada item informa <code>product</code>, <code>quantity</code>, <code>unit</code>, <code>factor</code> e <code>price</code>.</p>
     <p><code>accounts</code> inclui <code>id</code>, <code>current_amount</code> e os IDs dos pedidos em <code>orders</code>. Informe as datas como AAAA-MM-DD e os valores decimais como texto com ponto.</p>
   </details>
@@ -16,6 +17,9 @@
     <button name="action" value="preview">Conferir revisão</button>
     {% if result %}
     <h2>{{ result.order_count }} pedidos · {{ result.total|brl }}</h2>
+    {% if result.previous_total != result.total %}
+    <p>Total anterior de {{ result.previous_total|brl }} e total revisado de {{ result.total|brl }}.</p>
+    {% endif %}
     <table><tr><th>Conta a receber</th><th>Antes</th><th>Depois</th></tr>
       {% for reference, before, after in result.accounts %}<tr><td>{{ reference }}</td><td>{{ before|brl }}</td><td>{{ after|brl }}</td></tr>{% endfor %}
     </table>
