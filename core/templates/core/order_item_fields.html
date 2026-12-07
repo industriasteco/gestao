@@ -1,9 +1,16 @@
-<fieldset class="card form-grid order-item">
-  <legend>Produto do pedido</legend>
+<fieldset class="order-item">
+  <legend>Item {{ forloop.counter }}</legend>
   {{ item.non_field_errors }}
-  <p>{{ item.product.label_tag }}<span class="entry-field-actions">{{ item.product }}{% if user.is_superuser %}<button type="button" class="secondary" data-quick-open="product">＋ Novo produto</button>{% endif %}</span>{{ item.product.errors }}</p>
-  <p>{{ item.quantity.label_tag }}{{ item.quantity }}{{ item.quantity.errors }}</p>
-  <p>{{ item.billing_unit.label_tag }}{{ item.billing_unit }}<span class="helptext">{{ item.billing_unit.help_text }}</span>{{ item.billing_unit.errors }}</p>
+  <div class="order-product-fields form-grid">
+    <p>{{ item.product.label_tag }}<span class="entry-field-actions">{{ item.product }}{% if user.is_superuser %}<button type="button" class="secondary" data-quick-open="product">＋ Novo produto</button>{% endif %}</span>{{ item.product.errors }}</p>
+    <p>{{ item.quantity.label_tag }}{{ item.quantity }}{{ item.quantity.errors }}</p>
+  </div>
   <p class="billing-preview subtitle" role="status" aria-live="polite"></p>
-  {% if item.client_price %}<p>{{ item.client_price.label_tag }}{{ item.client_price }}<span class="helptext">{{ item.client_price.help_text }}</span>{{ item.client_price.errors }}</p>{% endif %}
+  <details class="order-billing"{% if item.billing_unit.errors or item.client_price.errors %} open{% endif %}>
+    <summary>Unidade e preço de faturamento</summary>
+    <div class="order-fields form-grid">
+      <p>{{ item.billing_unit.label_tag }}{{ item.billing_unit }}<span class="helptext">{{ item.billing_unit.help_text }}</span>{{ item.billing_unit.errors }}</p>
+      {% if item.client_price %}<p>{{ item.client_price.label_tag }}{{ item.client_price }}<span class="helptext">{{ item.client_price.help_text }}</span>{{ item.client_price.errors }}</p>{% endif %}
+    </div>
+  </details>
 </fieldset>

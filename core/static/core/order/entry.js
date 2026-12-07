@@ -7,19 +7,39 @@ const clientSchedules = JSON.parse(document.querySelector('#client-schedules-dat
 const clientSelect = orderForm.querySelector('[name="client"]');
 const repeatWeekly = orderForm.querySelector('[name="repeat_weekly"]');
 const weekdayNames = {1:'Segunda',2:'Terça',3:'Quarta',4:'Quinta',5:'Sexta',6:'Sábado',7:'Domingo'};
-function showClientSchedule(reset) {
+function showClientSchedule() {
   const schedule = clientSchedules[clientSelect.value];
   const days = schedule?.weekdays || [];
   document.querySelector('#client-schedule-status').textContent = days.length ? `Dias do cliente: ${days.map(day => weekdayNames[day]).join(', ')}.` : 'Marque os dias recorrentes no cadastro do cliente para repetir este pedido.';
-  if (reset) repeatWeekly.checked = days.length > 0 && !schedule.configured;
 }
-clientSelect.addEventListener('change', () => showClientSchedule(true));
-showClientSchedule(false);
+function filterClients() {
+  for (const option of clientSelect.options) {
+    if (!option.value) continue;
+    const outsideCompany = Boolean(companySelect.value && clientSchedules[option.value]?.company !== companySelect.value);
+    option.hidden = option.disabled = outsideCompany;
+  }
+  if (clientSelect.selectedOptions[0]?.disabled) {
+    clientSelect.value = '';
+    clientSelect.dispatchEvent(new Event('change', {bubbles: true}));
+  }
+}
+clientSelect.addEventListener('change', () => {
+  repeatWeekly.checked = false;
+  showClientSchedule();
+});
+companySelect.addEventListener('change', filterClients);
+filterClients();
+showClientSchedule();
 
 function announce(message) {
   statusMessage.textContent = message;
   statusMessage.hidden = false;
 }
+
+orderForm.addEventListener('invalid', event => {
+  const details = event.target.closest('details');
+  if (details) details.open = true;
+}, true);
 
 orderForm.addEventListener('click', event => {
   const button = event.target.closest('[data-quick-open]');
@@ -89,7 +109,7 @@ for (const [kind, dialog] of Object.entries(dialogs)) {
       }
       const record = result.record;
       orderForm.dispatchEvent(new CustomEvent("billing-record-saved", {detail: record}));
-      if (kind === 'client') clientSchedules[record.id] = {weekdays:record.weekdays, configured:record.configured};
+      if (kind === 'client') clientSchedules[record.id] = {weekdays:record.weekdays, configured:record.configured,company:dialog.dataset.company};
       const selects = kind === 'client' ? [clientSelect] : document.querySelectorAll('#order-entry-form .order-item select[name$="-product"], #quick-client-dialog [data-client-prices] select[name$="-product"]');
       for (const select of selects) {
         if (!Array.from(select.options).some(option => option.value === record.id)) select.add(new Option(record.name, record.id));
@@ -120,6 +140,7 @@ document.querySelector('#add-order-item').addEventListener('click', () => {
   if (index >= 100) { announce('O pedido permite até 100 itens.'); return; }
   const container = document.querySelector('#order-items');
   container.insertAdjacentHTML('beforeend', document.querySelector('#empty-order-item').innerHTML.replaceAll('__prefix__', String(index)));
+  container.lastElementChild.querySelector('legend').textContent = `Item ${index + 1}`;
   const select = container.lastElementChild.querySelector('select');
   const source = container.firstElementChild.querySelector('select');
   select.replaceChildren(...Array.from(source.options, option => option.cloneNode(true)));

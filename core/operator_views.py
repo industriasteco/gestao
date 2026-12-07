@@ -161,7 +161,7 @@ def new_order(request):
     try:initial_day=date.fromisoformat(request.GET.get('date',str(timezone.localdate())))
     except ValueError:initial_day=timezone.localdate()
     form=ManualOrderForm(request.POST or None,user=request.user,initial={'date':initial_day,'key':uuid.uuid4(),'slot':'1ª entrega'})
-    ItemSet=formset_factory(ManualItemForm,extra=4,max_num=100,validate_max=True)
+    ItemSet=formset_factory(ManualItemForm,extra=1,max_num=100,validate_max=True)
     items=ItemSet(request.POST or None,form_kwargs={'user':request.user})
     if request.method=='POST' and form.is_valid() and items.is_valid():
         try:
@@ -198,13 +198,19 @@ def new_order(request):
                         save_recurring_items(request.user,order.client,[line for line in lines if line['quantity']>0],order.slot,order.time,order.shift,order.notes,origin=order,replace=True)
                     workflow.event(request.user,order,'PEDIDO_MANUAL_TESTE' if order.synthetic else 'PEDIDO_MANUAL',after={'items':len(lines)})
                 elif order.company_id!=company.pk:raise ValidationError('Chave já usada para outra empresa.')
+            if request.POST.get('save_action') == 'another':
+                messages.success(request, 'Pedido salvo no planejamento. Você já pode lançar o próximo.')
+                return redirect(f"{reverse('new_order')}?date={order.date.isoformat()}")
             return redirect('order',pk=order.pk)
         except ValidationError as e:form.add_error(None,e)
     configured=set(Recurrence.objects.filter(company__in=companies(request.user),auto_prepare=True,archived=False).values_list('client_id',flat=True))
-    schedules={str(client.pk):{'weekdays':client.recurring_weekdays,'configured':client.pk in configured} for client in Client.objects.filter(company__in=companies(request.user))}
+    schedules={str(client.pk):{'weekdays':client.recurring_weekdays,'configured':client.pk in configured,'company':str(client.company_id)} for client in form.fields['client'].queryset}
     billing_products={str(p.pk):{'unit':p.unit,'weight_g':str(p.unit_weight_g or ''),'company':str(p.company_id)} for p in items.empty_form.fields['product'].queryset}
     billing_prices=price_billing_data(visible_prices(request.user).filter(superseded=False))
-    return render(request,'core/new_order.html',{'form':form,'items':items,'client_schedules':schedules,'billing_products':billing_products,'billing_prices':billing_prices,
+    basic_fields = [form[name] for name in ('company','client','date','time','shift','purchase_order','notes')]
+    detail_fields = [form[name] for name in ('slot','baker','driver','repeat_weekly')]
+    return render(request,'core/new_order.html',{'form':form,'day':initial_day.isoformat(),
+        'basic_fields':basic_fields,'detail_fields':detail_fields,'details_have_errors':any(field.errors for field in detail_fields),'items':items,'client_schedules':schedules,'billing_products':billing_products,'billing_prices':billing_prices,
         'quick_client_prices':client_price_forms(request.user,prefix='quick_client_prices'),
         'quick_client':ClientForm(user=request.user,prefix='quick_client'),
         'quick_product':ProductForm(user=request.user,prefix='quick_product')})

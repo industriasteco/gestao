@@ -109,6 +109,9 @@ class ManualOrderForm(ScopedForm):
         super().__init__(*args,**kwargs)
         scope=self.fields['company'].queryset
         if scope.filter(operational_enabled=True).exists():self.fields['company'].queryset=scope.filter(operational_enabled=True)
+        self.fields['client'].queryset=self.fields['client'].queryset.filter(company__in=self.fields['company'].queryset).order_by('name')
+        self.fields['time'].widget=forms.TimeInput(format='%H:%M',attrs={'type':'time'})
+        self.fields['notes'].widget.attrs['rows']=2
     def clean(self):
         data=super().clean()
         if data.get('repeat_weekly'):
@@ -118,7 +121,7 @@ class ManualOrderForm(ScopedForm):
     class Meta:
         model=Order;fields=['company','client','repeat_weekly','purchase_order','date','time','slot','shift','baker','driver','notes']
         help_texts={'purchase_order':'Informe o número ou referência da OC enviada pelo cliente, se disponível.'}
-        labels={'company':'Empresa','client':'Cliente','purchase_order':'Ordem de compra do cliente (número / referência)','date':'Dia da entrega','time':'Horário','slot':'Identificação da entrega','shift':'Turno','baker':'Padeiro','driver':'Motorista','notes':'Observações'}
+        labels={'company':'Empresa','client':'Cliente','purchase_order':'Ordem de compra do cliente (número / referência)','date':'Data da entrega','time':'Horário da entrega','slot':'Identificação da entrega','shift':'Turno da produção','baker':'Padeiro','driver':'Motorista','notes':'Instruções de preparo ou entrega (opcional)'}
 
 class ManualItemForm(forms.Form):
     product=forms.ModelChoiceField(queryset=Product.objects.none(),label='Produto')
@@ -127,7 +130,7 @@ class ManualItemForm(forms.Form):
     client_price=forms.DecimalField(label='Preço por unidade do faturamento (R$, opcional)',required=False,min_value=0,max_digits=15,decimal_places=4,help_text='Este preço fica cadastrado para o cliente a partir da data da entrega, na unidade de faturamento escolhida. Em branco, mantém a condição já configurada.')
     def __init__(self,*args,user,**kwargs):
         super().__init__(*args,**kwargs)
-        self.fields['product'].queryset=products_for_user(user).filter(active=True)
+        self.fields['product'].queryset=products_for_user(user).filter(active=True).order_by('name')
         if not user.is_superuser:self.fields.pop('client_price')
 
 class ClientPriceItemForm(forms.Form):

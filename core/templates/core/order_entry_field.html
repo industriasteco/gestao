@@ -1,0 +1,8 @@
+<p>
+  {{ field.label_tag }}
+  {% if field.name == 'client' and user.is_superuser %}
+    <span class="entry-field-actions">{{ field }}<button type="button" class="secondary" data-quick-open="client">＋ Novo cliente</button></span>
+  {% else %}{{ field }}{% endif %}
+  {% if field.name == 'repeat_weekly' %}<span id="client-schedule-status" class="subtitle" role="status"></span>{% endif %}
+  {% if field.help_text %}<span class="helptext">{{ field.help_text }}</span>{% endif %}{{ field.errors }}
+</p>

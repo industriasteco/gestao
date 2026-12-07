@@ -2,37 +2,43 @@
 {% load static %}
 {% block extra_head %}<link rel="stylesheet" href="{% static 'core/order/entry.css' %}"><script src="{% static 'core/client/prices.js' %}" defer></script><script src="{% static 'core/order/entry.js' %}" defer></script><script src="{% static 'core/order/billing.js' %}" defer></script>{% endblock %}
 {% block content %}
-<p class="eyebrow">PEDIDOS E PRODUÇÃO</p>
-<h1>{% if operational_mode %}Novo pedido{% else %}Novo pedido de teste{% endif %}</h1>
-<p>{% if operational_mode %}Informe a data da entrega, o cliente, os produtos e as quantidades. A notinha de entrega é um documento não fiscal.{% else %}Este pedido é artificial e não gera cobrança real. Use apenas cadastros confirmados ou identificados como teste.{% endif %}</p>
+<div class="page-heading">
+  <div><p class="eyebrow">PEDIDOS E PRODUÇÃO</p><h1>{% if operational_mode %}Novo pedido{% else %}Novo pedido de teste{% endif %}</h1>
+  <p>{% if operational_mode %}Escolha o cliente e a entrega, depois informe o que será produzido.{% else %}Este é um pedido de teste e não gera cobrança real.{% endif %}</p></div>
+  <a class="button secondary" href="{% url 'daily' %}?date={{ day }}">Voltar aos pedidos do dia</a>
+</div>
 <p id="quick-record-status" class="notice" role="status" hidden></p>
-<form method="post" id="order-entry-form">
-  {% csrf_token %}
-  <section class="card form-grid">
-    <h2>Dados do pedido</h2>
-    {{ form.non_field_errors }}
-    {% for field in form %}
-      {% if field.is_hidden %}{{ field }}{% else %}
-      <p>
-        {{ field.label_tag }}
-        {% if field.name == 'client' and user.is_superuser %}<span class="entry-field-actions">{{ field }}<button type="button" class="secondary" data-quick-open="client">＋ Novo cliente</button></span>{% else %}{{ field }}{% endif %}
-        {% if field.name == 'repeat_weekly' %}<span id="client-schedule-status" class="subtitle" role="status"></span>{% endif %}
-        {% if field.help_text %}<span class="helptext">{{ field.help_text }}</span>{% endif %}{{ field.errors }}
-      </p>
-      {% endif %}
-    {% endfor %}
+<form method="post" id="order-entry-form" class="order-entry">
+  {% csrf_token %}{{ form.key }}
+  {% if form.errors or items.total_error_count %}<p class="notice" role="alert">O pedido não foi salvo. Confira os campos destacados abaixo.</p>{% endif %}
+  {{ form.non_field_errors }}{{ form.key.errors }}
+  <section class="card">
+    <h2>1. Cliente e entrega</h2>
+    <div class="order-fields form-grid">
+      {% for field in basic_fields %}{% include 'core/order_entry_field.html' %}{% endfor %}
+    </div>
   </section>
   <section class="card">
-    <h2>Itens do pedido</h2>
-    <p class="subtitle">Selecione os produtos e informe as quantidades. Linhas vazias serão ignoradas.</p>
+    <h2>2. Produtos e quantidades</h2>
     {{ items.management_form }}{{ items.non_form_errors }}
     <div id="order-items">
       {% for item in items %}{% include 'core/order_item_fields.html' %}{% endfor %}
     </div>
     <template id="empty-order-item">{% include 'core/order_item_fields.html' with item=items.empty_form %}</template>
-    <button type="button" class="secondary" id="add-order-item">＋ Adicionar item</button>
+    <button type="button" class="secondary" id="add-order-item">＋ Adicionar outro produto</button>
   </section>
-  <button>{% if operational_mode %}Salvar pedido{% else %}Salvar pedido de teste{% endif %}</button>
+  <details class="card order-details"{% if details_have_errors %} open{% endif %}>
+    <summary>Mais detalhes do pedido <span>Identificação, responsáveis e repetição semanal</span></summary>
+    <div class="order-fields form-grid">
+      {% for field in detail_fields %}{% include 'core/order_entry_field.html' %}{% endfor %}
+    </div>
+  </details>
+  <div class="order-save">
+    {% if operational_mode %}<button type="submit">Salvar pedido</button>
+    <button type="submit" name="save_action" value="another" class="secondary">Salvar e lançar outro</button>
+    {% else %}<button type="submit">Salvar pedido de teste</button>{% endif %}
+    <small>Salvar inclui o pedido no planejamento. Não emite documento nem confirma entrega.</small>
+  </div>
 </form>
 {{ client_schedules|json_script:'client-schedules-data' }}
 {{ billing_products|json_script:'billing-products-data' }}
