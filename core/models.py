@@ -1,5 +1,6 @@
 import uuid
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q, F
 from django.core.validators import RegexValidator
@@ -175,3 +176,49 @@ class Reconciliation(Entity):
     reason = models.TextField()
     actor = models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+def normalize_gtin(value):
+    """Normalize a GTIN to its 14-digit representation, retaining leading zeros."""
+
+    code = value.strip()
+    if not code.isascii() or not code.isdigit() or len(code) not in (8, 12, 13, 14):
+        raise ValidationError('Informe um GTIN de 8, 12, 13 ou 14 dígitos.')
+    weighted = sum(int(digit) * (3 if i % 2 == 0 else 1)
+                   for i, digit in enumerate(reversed(code[:-1])))
+    if int(code[-1]) != (-weighted) % 10 or not int(code):
+        raise ValidationError('Código de barras inválido. Confira os dígitos.')
+    return code.zfill(14)
+
+
+class Supply(Entity):
+    class Category(models.TextChoices):
+        INGREDIENT = 'ingredient', 'Ingrediente / matéria-prima'
+        PACKAGING = 'packaging', 'Embalagem'
+        OTHER = 'other', 'Outro insumo'
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
+    name = models.CharField('Nome do insumo', max_length=200)
+    category = models.CharField('Categoria', max_length=12, choices=Category.choices)
+    unit = models.CharField('Unidade de estoque', max_length=20, default='UN')
+    gtin = models.CharField('Código de barras (EAN/GTIN)', max_length=14,
+                            blank=True, null=True, validators=[normalize_gtin])
+
+    class Meta:
+        ordering = ['name', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['company', 'gtin'], name='unique_supply_company_gtin'),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.gtin:
+            try:
+                self.gtin = normalize_gtin(self.gtin)
+            except ValidationError as exc:
+                raise ValidationError({'gtin': exc}) from exc
+        else:
+            self.gtin = None
+
+    def __str__(self):
+        return self.name
