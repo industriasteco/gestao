@@ -430,3 +430,12 @@ class ProposalItemForm(forms.Form):
         data=super().clean()
         if not data.get('product') and not data.get('description'):self.add_error('description','Descreva o serviço/produto ou selecione um item do catálogo.')
         return data
+
+
+class SupplyForm(ScopedForm):
+    class Meta:
+        model = Supply
+        fields = ['company', 'name', 'category', 'unit', 'gtin']
+        labels = {'company': 'Empresa'}
+        widgets = {'gtin': forms.TextInput(attrs={'inputmode': 'numeric', 'autocomplete': 'off'})}
+        help_texts = {'gtin': 'Escaneie ou digite o código. Deixe vazio se o insumo não tiver código.'}

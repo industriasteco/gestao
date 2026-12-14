@@ -1,0 +1,33 @@
+{% extends 'core/base.html' %}
+{% block content %}
+<h1>Cadastro de insumos</h1>
+<nav><a class="button" href="{% url 'records' 'produtos' %}">Produtos</a></nav>
+<section class="card">
+  <h2>Buscar por código de barras</h2>
+  <form method="get" action="{% url 'records' 'insumos' %}">
+    <label for="lookup-gtin">Código de barras (EAN/GTIN)</label>
+    <input id="lookup-gtin" name="gtin" value="{{ query }}" inputmode="numeric" maxlength="14" autocomplete="off" required>
+    <button>Buscar</button>
+    {% if query %}<a href="{% url 'records' 'insumos' %}">Limpar busca</a>{% endif %}
+  </form>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  <table>
+    <thead><tr><th>Empresa</th><th>Insumo</th><th>Categoria</th><th>Unidade</th><th>EAN/GTIN</th>{% if can_change %}<th>Ações</th>{% endif %}</tr></thead>
+    <tbody>
+    {% for row in rows %}
+      <tr><td>{{ row.company }}</td><td>{{ row.name }}</td><td>{{ row.get_category_display }}</td><td>{{ row.unit }}</td><td>{{ row.gtin|default:'—' }}</td>
+      {% if can_change %}<td><a href="{% url 'edit_supply' row.pk %}">Editar</a></td>{% endif %}</tr>
+    {% empty %}
+      <tr><td colspan="{% if can_change %}6{% else %}5{% endif %}">{% if query %}Nenhum insumo encontrado para este código.{% else %}Nenhum insumo cadastrado.{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% if can_save %}
+<section class="card">
+  <h2>{% if supply %}Editar insumo{% else %}Novo insumo{% endif %}</h2>
+  <form method="post" class="form-grid">{% csrf_token %}{{ form.as_p }}<button>Salvar insumo</button></form>
+  {% if supply %}<a href="{% url 'records' 'insumos' %}">Voltar ao cadastro</a>{% endif %}
+</section>
+{% endif %}
+{% endblock %}

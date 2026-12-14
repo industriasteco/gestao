@@ -2,7 +2,7 @@ import hashlib
 from datetime import date
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError,PermissionDenied
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import HttpResponse,FileResponse,JsonResponse
 from django.views.decorators.http import require_POST
 from django.shortcuts import render,redirect,get_object_or_404
@@ -27,6 +27,8 @@ def guide(request):return render(request,'core/guide.html')
 
 @login_required
 def records(request,kind):
+    if kind == "insumos":
+        return supplies(request)
     options={'empresas':(Company,CompanyForm),'clientes':(Client,ClientForm),'produtos':(Product,ProductForm),'precos':(Price,PriceForm),'recorrencias':(Recurrence,RecurrenceForm)}
     if kind not in options:return redirect('records',kind='clientes')
     model,form_type=options[kind]
@@ -298,3 +300,45 @@ def print_reference(request):
             return redirect('records',kind='empresas')
         except ValidationError as exc:messages.error(request,'; '.join(exc.messages))
     return render(request,'core/print_reference.html')
+
+
+@login_required
+def supplies(request, pk=None):
+    rows = Supply.objects.filter(company__in=companies(request.user)).select_related('company')
+    supply = get_object_or_404(rows, pk=pk) if pk else None
+    can_add = request.user.has_perm('core.add_supply')
+    can_change = request.user.has_perm('core.change_supply')
+    can_save = can_change if supply else can_add
+    form = SupplyForm(request.POST if request.method == 'POST' else None,
+                      instance=supply, user=request.user)
+    if request.method == 'POST':
+        if not can_save:
+            raise PermissionDenied
+        if form.is_valid():
+            try:
+                with transaction.atomic():
+                    obj = form.save()
+                    workflow.event(request.user, obj, 'ATUALIZAR' if pk else 'CADASTRAR',
+                                   after={k: str(v) for k, v in form.cleaned_data.items()})
+            except IntegrityError:
+                if not form.instance.gtin or not Supply.objects.filter(
+                    company=form.instance.company, gtin=form.instance.gtin
+                ).exclude(pk=form.instance.pk).exists():
+                    raise
+                form.add_error('gtin', 'Este código já está vinculado a um insumo desta empresa.')
+            else:
+                messages.success(request, 'Insumo salvo.')
+                return redirect('records', kind='insumos')
+
+    query = request.GET.get('gtin', '').strip()
+    error = ''
+    if query:
+        try:
+            rows = rows.filter(gtin=normalize_gtin(query))
+        except ValidationError as exc:
+            rows = rows.none()
+            error = exc.messages[0]
+    return render(request, 'core/supplies.html', {
+        'rows': rows, 'form': form, 'supply': supply, 'can_save': can_save,
+        'can_change': can_change, 'query': query, 'error': error,
+    })
