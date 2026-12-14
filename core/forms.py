@@ -81,3 +81,12 @@ class ManualItemForm(forms.Form):
     def __init__(self,*args,user,**kwargs):
         super().__init__(*args,**kwargs)
         self.fields['product'].queryset=Product.objects.filter(company__in=companies(user),active=True)
+
+
+class SupplyForm(ScopedForm):
+    class Meta:
+        model = Supply
+        fields = ['company', 'name', 'category', 'unit', 'gtin']
+        labels = {'company': 'Empresa'}
+        widgets = {'gtin': forms.TextInput(attrs={'inputmode': 'numeric', 'autocomplete': 'off'})}
+        help_texts = {'gtin': 'Escaneie ou digite o código. Deixe vazio se o insumo não tiver código.'}
